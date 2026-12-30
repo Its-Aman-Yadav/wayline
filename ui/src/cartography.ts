@@ -44,16 +44,28 @@ export function tiles({
   scale,
   width,
   height
-}: View) {
-  const z = Math.min(18, Math.max(0, Math.round(Math.log2(scale / 256))));
-  const size = scale / 2 ** z,
+}: View, zoomOverride?: number) {
+  const natural = Math.min(18, Math.max(0, Math.round(Math.log2(scale / 256))));
+  const z = zoomOverride === undefined ? natural : Math.min(18, Math.max(0, zoomOverride));
+  const count = 2 ** z;
+  const size = scale / count,
     items = [];
-  for (let i = Math.max(0, Math.floor(-ox / size)); i < Math.min(2 ** z, (width - ox) / size); i++) for (let j = Math.max(0, Math.floor(-oy / size)); j < Math.min(2 ** z, (height - oy) / size); j++) items.push({
-    url: `https://tile.openstreetmap.org/${z}/${i}/${j}.png`,
-    left: ox + i * size,
-    top: oy + j * size,
-    size: size + .35
-  });
+  const i0 = Math.floor(-ox / size);
+  const i1 = Math.ceil((width - ox) / size);
+  const j0 = Math.max(0, Math.floor(-oy / size));
+  const j1 = Math.min(count, Math.ceil((height - oy) / size));
+  for (let i = i0; i < i1; i++) {
+    const wrappedX = ((i % count) + count) % count;
+    for (let j = j0; j < j1; j++) {
+      items.push({
+        key: `${z}/${i}/${j}`,
+        url: `https://tile.openstreetmap.org/${z}/${wrappedX}/${j}.png`,
+        left: ox + i * size,
+        top: oy + j * size,
+        size: size + .35
+      });
+    }
+  }
   return items;
 }
 
@@ -220,7 +232,7 @@ type HeatCache = {
 };
 const heatCache = new WeakMap<HTMLCanvasElement, HeatCache>();
 const heatRamp = [[70, 163, 232], [60, 195, 210], [69, 202, 154], [254, 213, 87], [255, 148, 63], [248, 79, 84], [156, 36, 92]];
-const riskPower = [.18, .46, .69, .88, 1];
+const riskPower = [.26, .48, .70, .88, 1];
 
 export function heat(canvas: HTMLCanvasElement, v: View, roads: Route[], hour: number, load: number) {
   const step = 5,
@@ -252,16 +264,16 @@ export function heat(canvas: HTMLCanvasElement, v: View, roads: Route[], hour: n
   const radius = Math.min(38, Math.max(13, v.scale / 2900));
   for (const road of roads) for (const stop of road.stops) {
     const w0 = stop.hours[h0];
-    let power = riskPower[classify(w0, load)] + Math.min(.09, w0[0] / 500);
+    let power = riskPower[classify(w0, load)] + Math.min(.09, w0[0] / 260);
     if (mix > 0 && h1 !== h0) {
       const w1 = stop.hours[h1];
-      const p1 = riskPower[classify(w1, load)] + Math.min(.09, w1[0] / 500);
+      const p1 = riskPower[classify(w1, load)] + Math.min(.09, w1[0] / 260);
       power += (p1 - power) * mix;
     }
     const [a, b] = v.project(stop.p),
       u = a / step,
       t = b / step;
-    const r = radius * (.73 + power * .55),
+    const r = radius * (.88 + power * .48),
       r2 = r * r;
     const j0 = Math.max(0, Math.floor(t - r)),
       j1 = Math.min(h, t + r);
@@ -295,7 +307,7 @@ export function heat(canvas: HTMLCanvasElement, v: View, roads: Route[], hour: n
     data[4 * i] = c0[0] + (c1[0] - c0[0]) * frac;
     data[4 * i + 1] = c0[1] + (c1[1] - c0[1]) * frac;
     data[4 * i + 2] = c0[2] + (c1[2] - c0[2]) * frac;
-    data[4 * i + 3] = Math.min(140, n * 220);
+    data[4 * i + 3] = Math.min(155, Math.pow(n, 0.72) * 205);
   }
   context.putImageData(image, 0, 0);
 }

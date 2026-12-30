@@ -40,6 +40,7 @@ export default function MapView({
   const [camera, setCamera] = useState<Camera>({ zoom: 0, pan: [0, 0] });
   const cameraRef = useRef<Camera>(camera);
   const targetRef = useRef<Camera>(camera);
+  const jumpTileZoomRef = useRef<number | null>(null);
   const cameraRaf = useRef<number | null>(null);
   const drag = useRef<{ ox: number; oy: number; lastX: number; lastY: number; lastT: number; vx: number; vy: number } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -79,13 +80,48 @@ export default function MapView({
     }
   }, []);
 
-  const animateCameraTo = useCallback((next: Camera, immediate = false) => {
+  const baseScale = useMemo(() => viewport(roads, w, h, 0, [0, 0], inset).scale, [roads, w, h, inset]);
+  const baseView0 = useMemo(() => viewport(roads, w, h, 0, [0, 0], inset), [roads, w, h, inset]);
+  const minZoom = useMemo(() => {
+    if (trip.demo) return -1;
+    // Keep the full world grid covering the viewport even at maximum zoom-out.
+    const minScale = Math.max(1024, w + inset, h);
+    return Math.min(-0.5, Math.log2(minScale / (baseScale || 1)));
+  }, [trip.demo, baseScale, w, h, inset]);
+  const maxZoom = useMemo(() => {
+    if (trip.demo) return 2;
+    return Math.max(5, Math.min(11, 17 - Math.log2((baseScale || 256) / 256)));
+  }, [trip.demo, baseScale]);
+  const clampZoom = useCallback((z: number) => Math.max(minZoom, Math.min(maxZoom, z)), [minZoom, maxZoom]);
+  const clampCamera = useCallback((cam: Camera): Camera => {
+    const z = clampZoom(cam.zoom);
+    if (trip.demo) return { zoom: z, pan: cam.pan };
+    // Clamp vertical pan to the Web Mercator world bounds while horizontal tiles wrap seamlessly.
+    const scale = baseScale * 2 ** z;
+    const midY = (h / 2 - 40 - baseView0.oy) / (baseScale || 1);
+    const baseOy = h / 2 - 40 - scale * midY;
+    const maxPanY = -baseOy;
+    const minPanY = h - scale - baseOy;
+    const py = scale >= h ? Math.max(minPanY, Math.min(maxPanY, cam.pan[1])) : (minPanY + maxPanY) / 2;
+    return { zoom: z, pan: [cam.pan[0], py] };
+  }, [trip.demo, clampZoom, baseScale, baseView0.oy, h]);
+
+  const animateCameraTo = useCallback((nextRaw: Camera, immediate = false) => {
+    const next = clampCamera(nextRaw);
     targetRef.current = next;
     stopCameraAnim();
     if (immediate || prefersReducedMotion()) {
+      jumpTileZoomRef.current = null;
       cameraRef.current = next;
       setCamera(next);
       return;
+    }
+    const startZoom = cameraRef.current.zoom;
+    if (Math.abs(next.zoom - startZoom) > 0.75) {
+      const refZ = next.zoom > startZoom ? startZoom : next.zoom;
+      jumpTileZoomRef.current = Math.min(18, Math.max(0, Math.round(Math.log2((baseScale * 2 ** refZ) / 256))));
+    } else {
+      jumpTileZoomRef.current = null;
     }
     let last = performance.now();
     const tick = (now: number) => {
@@ -97,22 +133,24 @@ export default function MapView({
       const dz = tgt.zoom - cur.zoom;
       const dx = tgt.pan[0] - cur.pan[0];
       const dy = tgt.pan[1] - cur.pan[1];
+      if (Math.abs(dz) <= 0.75) jumpTileZoomRef.current = null;
       if (Math.abs(dz) < 0.001 && Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25) {
+        jumpTileZoomRef.current = null;
         cameraRef.current = tgt;
         setCamera(tgt);
         cameraRaf.current = null;
         return;
       }
-      const step: Camera = {
+      const step = clampCamera({
         zoom: cur.zoom + dz * alpha,
         pan: [cur.pan[0] + dx * alpha, cur.pan[1] + dy * alpha]
-      };
+      });
       cameraRef.current = step;
       setCamera(step);
       cameraRaf.current = requestAnimationFrame(tick);
     };
     cameraRaf.current = requestAnimationFrame(tick);
-  }, [stopCameraAnim]);
+  }, [baseScale, clampCamera, stopCameraAnim]);
 
   useEffect(() => () => {
     stopCameraAnim();
@@ -259,19 +297,6 @@ export default function MapView({
     };
   }, [playing, show, roads, trip.load, paintScrubber]);
 
-  const baseScale = useMemo(() => viewport(roads, w, h, 0, [0, 0], inset).scale, [roads, w, h, inset]);
-  const minZoom = useMemo(() => {
-    if (trip.demo) return -1;
-    // Keep the full world grid covering the viewport even at maximum zoom-out.
-    const minScale = Math.max(1024, w + inset, h);
-    return Math.min(-0.5, Math.log2(minScale / (baseScale || 1)));
-  }, [trip.demo, baseScale, w, h, inset]);
-  const maxZoom = useMemo(() => {
-    if (trip.demo) return 2;
-    return Math.max(5, Math.min(11, 17 - Math.log2((baseScale || 256) / 256)));
-  }, [trip.demo, baseScale]);
-  const clampZoom = useCallback((z: number) => Math.max(minZoom, Math.min(maxZoom, z)), [minZoom, maxZoom]);
-
   const zoomAt = useCallback((by: number, clientX?: number, clientY?: number, immediate = false) => {
     const baseCam = immediate ? cameraRef.current : targetRef.current;
     const nextZoom = clampZoom(baseCam.zoom + by);
@@ -351,7 +376,7 @@ export default function MapView({
 
   const ordered = roads.map((_, i) => i).filter(i => i !== selected).concat(selected);
   const endpoints = [road.stops[0], road.stops.at(-1)!];
-  const visibleTiles = trip.demo ? [] : tiles(v);
+  const visibleTiles = trip.demo ? [] : tiles(v, jumpTileZoomRef.current ?? undefined);
 
   return <section className="map" ref={container} aria-label="Route map">
     <div className={'surface' + (dragging ? ' dragging' : '')} onPointerDown={e => {
@@ -381,7 +406,7 @@ export default function MapView({
       d.lastX = e.clientX;
       d.lastY = e.clientY;
       d.lastT = now;
-      const next: Camera = { zoom: cameraRef.current.zoom, pan: [e.clientX - d.ox, e.clientY - d.oy] };
+      const next = clampCamera({ zoom: cameraRef.current.zoom, pan: [e.clientX - d.ox, e.clientY - d.oy] });
       cameraRef.current = next;
       targetRef.current = next;
       setCamera(next);
@@ -389,7 +414,7 @@ export default function MapView({
       if ((e.target as Element).closest('button,polyline,circle')) return;
       zoomAt(e.shiftKey ? -0.75 : 0.75, e.clientX, e.clientY);
     }}>
-    {trip.demo ? <canvas ref={base} style={{ transformOrigin: '0 0', transform: baseTransform }} /> : visibleTiles.map(t => <img className={'tile' + (loadedTiles.has(t.url) ? ' loaded' : '')} key={t.url} src={t.url} alt="" draggable={false} decoding="async" style={{
+    {trip.demo ? <canvas ref={base} style={{ transformOrigin: '0 0', transform: baseTransform }} /> : visibleTiles.map(t => <img className={'tile' + (loadedTiles.has(t.url) ? ' loaded' : '')} key={t.key} src={t.url} alt="" draggable={false} decoding="async" style={{
         left: t.left,
         top: t.top,
         width: t.size,
