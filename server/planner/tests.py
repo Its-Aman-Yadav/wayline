@@ -1,6 +1,7 @@
 import json
 from datetime import timedelta
-from unittest.mock import patch
+from http.client import HTTPException, IncompleteRead
+from unittest.mock import MagicMock, call, patch
 from urllib.error import HTTPError
 from django.core.cache import cache
 from django.test import SimpleTestCase
@@ -97,6 +98,25 @@ class Forecast(SimpleTestCase):
             fetch("https://test.invalid",{},10,"Test")
         network.assert_called_once()
 
+    @patch("planner.providers.time.sleep")
+    @patch("planner.providers.urlopen", side_effect=IncompleteRead(b'{"partial":'))
+    def test_incomplete_read_retries_and_raises_no_data(self, network, sleep):
+        with self.assertRaises(NoData) as ctx:
+            fetch("https://test.invalid", {}, 10, "Forecast")
+        self.assertEqual([c for c in sleep.call_args_list if c == call(.25)], [call(.25)])
+        self.assertIn("Forecast is unavailable", str(ctx.exception))
+        self.assertEqual(network.call_count, 2)
+
+    @patch("planner.providers.time.sleep")
+    @patch("planner.providers.urlopen")
+    def test_http_exception_retry_succeeds(self, network, sleep):
+        ok = MagicMock()
+        ok.__enter__.return_value.read.return_value = b'{"results":[]}'
+        network.side_effect = [HTTPException("interrupted"), ok]
+        self.assertEqual(fetch("https://test.invalid", {}, 10, "City search"), {"results": []})
+        self.assertEqual(network.call_count, 2)
+        self.assertEqual([c for c in sleep.call_args_list if c == call(.25)], [call(.25)])
+
     @patch("planner.providers.forecast_batch",return_value={})
     @patch("planner.providers.candidates",return_value=[route(),route(40),route(43)])
     def test_gap_blocks_plan(self, candidate, forecast):
@@ -149,6 +169,39 @@ class Requests(SimpleTestCase):
     @patch("planner.providers.fetch",side_effect=NoData("Routing unavailable"))
     def test_outage(self,get):
         self.assertEqual(self.send().status_code,503)
+
+    @patch("planner.providers.time.sleep")
+    @patch("planner.providers.urlopen", side_effect=IncompleteRead(b'{"code":"Ok"'))
+    def test_incomplete_read_returns_503_not_500(self, network, sleep):
+        response = self.send()
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("unavailable", response.json()["error"].lower())
+        self.assertEqual(network.call_count, 2)
+        self.assertEqual([c for c in sleep.call_args_list if c == call(.25)], [call(.25)])
+
+    @patch("planner.providers.time.sleep")
+    @patch("planner.providers.urlopen", side_effect=IncompleteRead(b'{"results":['))
+    def test_city_search_incomplete_read_returns_503(self, network, sleep):
+        response = self.client.get("/api/places/?q=Chicago")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("unavailable", response.json()["error"].lower())
+        self.assertEqual(network.call_count, 2)
+        self.assertEqual([c for c in sleep.call_args_list if c == call(.25)], [call(.25)])
+
+    @patch("planner.providers.plan")
+    def test_invalid_origin_destination_returns_400_before_provider(self, plan_fn):
+        cases = [
+            ({"origin": [-87.63, 41.88], "destination": [-87.63, 41.88]}, "two different"),
+            ({"origin": [-87.63, 41.88], "destination": [-87.625, 41.88]}, "one mile"),
+            ({"origin": [-170, 20], "destination": [170, 20]}, "date line"),
+            ({"origin": [-179.999, 0], "destination": [179.999, 0]}, "date line"),
+        ]
+        for changes, phrase in cases:
+            with self.subTest(case=changes):
+                response = self.send(**changes)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(phrase, json.dumps(response.json()).lower())
+        plan_fn.assert_not_called()
 
     @patch("planner.providers.fetch",return_value={"results":[{"latitude":41,"longitude":-87,
            "name":"Chicago","admin1":"Illinois","country_code":"US"}]})

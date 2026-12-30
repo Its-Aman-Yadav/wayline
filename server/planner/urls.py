@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import providers
-from .engine import NoData
+from .engine import NoData, miles
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,16 @@ class Trip(serializers.Serializer):
         if not now()-timedelta(minutes=2) <= value <= now()+timedelta(days=6):
             raise serializers.ValidationError("Choose a departure within the next six days.")
         return value.astimezone(timezone.utc)
+
+    def validate(self, attrs):
+        origin, destination = attrs["origin"], attrs["destination"]
+        if origin == destination:
+            raise serializers.ValidationError("Choose two different locations for origin and destination.")
+        if abs(origin[0] - destination[0]) > 180:
+            raise serializers.ValidationError("Routes crossing the international date line are not supported.")
+        if miles(origin, destination) < 1:
+            raise serializers.ValidationError("Choose locations at least one mile apart.")
+        return attrs
 
 
 def provider_response(fn, *args):

@@ -4,6 +4,7 @@ import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from math import cos, radians, isfinite, ceil
 from threading import Lock
 from urllib.error import HTTPError
@@ -51,7 +52,7 @@ def fetch(url, params, ttl, label):
                     raise NoData(f"{label} is rate limited. Wait a minute and retry.") from error
                 if error.code < 500:
                     break
-            except (OSError, ValueError):
+            except (HTTPException, OSError, ValueError):
                 pass
             if not attempt:
                 time.sleep(.25)
