@@ -259,8 +259,18 @@ export default function MapView({
     };
   }, [playing, show, roads, trip.load, paintScrubber]);
 
-  const maxZoom = trip.demo ? 2 : 5;
-  const clampZoom = useCallback((z: number) => Math.max(-.5, Math.min(maxZoom, z)), [maxZoom]);
+  const baseScale = useMemo(() => viewport(roads, w, h, 0, [0, 0], inset).scale, [roads, w, h, inset]);
+  const minZoom = useMemo(() => {
+    if (trip.demo) return -1;
+    // Keep the full world grid covering the viewport even at maximum zoom-out.
+    const minScale = Math.max(1024, w + inset, h);
+    return Math.min(-0.5, Math.log2(minScale / (baseScale || 1)));
+  }, [trip.demo, baseScale, w, h, inset]);
+  const maxZoom = useMemo(() => {
+    if (trip.demo) return 2;
+    return Math.max(5, Math.min(11, 17 - Math.log2((baseScale || 256) / 256)));
+  }, [trip.demo, baseScale]);
+  const clampZoom = useCallback((z: number) => Math.max(minZoom, Math.min(maxZoom, z)), [minZoom, maxZoom]);
 
   const zoomAt = useCallback((by: number, clientX?: number, clientY?: number, immediate = false) => {
     const baseCam = immediate ? cameraRef.current : targetRef.current;
@@ -283,14 +293,17 @@ export default function MapView({
     }, immediate);
   }, [animateCameraTo, clampZoom, w, h]);
 
-  // Smooth wheel / trackpad pinch-zoom anchored at cursor position.
+  // Smooth two-finger scroll / wheel / trackpad pinch zoom anchored at cursor position.
   useEffect(() => {
     const surface = container.current?.querySelector('.surface') as HTMLElement | null;
     if (!surface) return;
     const onWheel = (e: WheelEvent) => {
       if ((e.target as Element).closest('.popup,.timeline,.maptools,.zoom')) return;
       e.preventDefault();
-      const delta = -e.deltaY * (e.ctrlKey ? 0.012 : 0.0022);
+      if (!e.deltaY) return;
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 240 : 1;
+      const raw = -e.deltaY * unit * (e.ctrlKey ? 0.012 : 0.0038);
+      const delta = Math.max(-0.85, Math.min(0.85, raw));
       if (Math.abs(delta) < 0.0001) return;
       zoomAt(delta, e.clientX, e.clientY, true);
     };
