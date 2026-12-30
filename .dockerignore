@@ -5,3 +5,5 @@ ui/dist
 ui/node_modules
 wheels
 .env
+.env.*
+.vercel
