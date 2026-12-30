@@ -1,0 +1,7 @@
+.git
+.venv
+**/__pycache__
+ui/dist
+ui/node_modules
+wheels
+.env
