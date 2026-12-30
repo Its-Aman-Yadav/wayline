@@ -210,37 +210,92 @@ export function illustration(c: CanvasRenderingContext2D, v: View) {
 
 // Build a small scalar field instead of repainting thousands of full-size gradients.
 // A max kernel keeps overlapping roads from artificially inflating hazard intensity.
+// Buffers are cached per canvas to avoid GC churn during 60fps forecast playback.
+type HeatCache = {
+  w: number;
+  h: number;
+  field: Float32Array;
+  context: CanvasRenderingContext2D;
+  image: ImageData;
+};
+const heatCache = new WeakMap<HTMLCanvasElement, HeatCache>();
+const heatRamp = [[70, 163, 232], [60, 195, 210], [69, 202, 154], [254, 213, 87], [255, 148, 63], [248, 79, 84], [156, 36, 92]];
+const riskPower = [.18, .46, .69, .88, 1];
+
 export function heat(canvas: HTMLCanvasElement, v: View, roads: Route[], hour: number, load: number) {
   const step = 5,
     w = Math.ceil(v.width / step),
     h = Math.ceil(v.height / step);
-  canvas.width = w;
-  canvas.height = h;
-  const context = canvas.getContext('2d')!,
-    image = context.createImageData(w, h);
-  const field = new Float32Array(w * h);
+  if (w <= 0 || h <= 0) return;
+  let entry = heatCache.get(canvas);
+  if (!entry || entry.w !== w || entry.h !== h) {
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    const context = canvas.getContext('2d')!;
+    entry = {
+      w,
+      h,
+      field: new Float32Array(w * h),
+      context,
+      image: context.createImageData(w, h)
+    };
+    heatCache.set(canvas, entry);
+  }
+  const reuseImage = typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement;
+  const { field, context } = entry;
+  const image = reuseImage ? entry.image : context.createImageData(w, h);
+  field.fill(0);
+  const clamped = Math.max(0, Math.min(48, hour));
+  const h0 = Math.floor(clamped),
+    h1 = Math.min(48, h0 + 1),
+    mix = clamped - h0;
   const radius = Math.min(38, Math.max(13, v.scale / 2900));
   for (const road of roads) for (const stop of road.stops) {
-    const weather = stop.hours[hour],
-      risk = classify(weather, load);
+    const w0 = stop.hours[h0];
+    let power = riskPower[classify(w0, load)] + Math.min(.09, w0[0] / 500);
+    if (mix > 0 && h1 !== h0) {
+      const w1 = stop.hours[h1];
+      const p1 = riskPower[classify(w1, load)] + Math.min(.09, w1[0] / 500);
+      power += (p1 - power) * mix;
+    }
     const [a, b] = v.project(stop.p),
       u = a / step,
       t = b / step;
-    const power = [.18, .46, .69, .88, 1][risk] + Math.min(.09, weather[0] / 500);
-    const r = radius * (.73 + power * .55);
-    for (let j = Math.max(0, Math.floor(t - r)); j < Math.min(h, t + r); j++) {
-      for (let i = Math.max(0, Math.floor(u - r)); i < Math.min(w, u + r); i++) {
-        const f = 1 - ((i - u) ** 2 + (j - t) ** 2) / (r * r);
-        if (f > 0) field[j * w + i] = Math.max(field[j * w + i], power * f);
+    const r = radius * (.73 + power * .55),
+      r2 = r * r;
+    const j0 = Math.max(0, Math.floor(t - r)),
+      j1 = Math.min(h, t + r);
+    const i0 = Math.max(0, Math.floor(u - r)),
+      i1 = Math.min(w, u + r);
+    for (let j = j0; j < j1; j++) {
+      const row = j * w,
+        dy2 = (j - t) * (j - t);
+      for (let i = i0; i < i1; i++) {
+        const dx = i - u;
+        const f = 1 - (dx * dx + dy2) / r2;
+        if (f > 0) {
+          const val = power * f;
+          if (val > field[row + i]) field[row + i] = val;
+        }
       }
     }
   }
-  const ramp = [[70, 163, 232], [60, 195, 210], [69, 202, 154], [254, 213, 87], [255, 148, 63], [248, 79, 84], [156, 36, 92]];
-  field.forEach((n, i) => {
+  const data = image.data;
+  for (let i = 0; i < field.length; i++) {
+    const n = field[i];
+    if (n <= 0) {
+      data[4 * i + 3] = 0;
+      continue;
+    }
     const x = Math.min(5.999, n * 6),
-      index = Math.floor(x);
-    for (let k = 0; k < 3; k++) image.data[4 * i + k] = ramp[index][k] + (ramp[index + 1][k] - ramp[index][k]) * (x - index);
-    image.data[4 * i + 3] = Math.min(140, n * 220);
-  });
+      index = Math.floor(x),
+      frac = x - index;
+    const c0 = heatRamp[index],
+      c1 = heatRamp[index + 1];
+    data[4 * i] = c0[0] + (c1[0] - c0[0]) * frac;
+    data[4 * i + 1] = c0[1] + (c1[1] - c0[1]) * frac;
+    data[4 * i + 2] = c0[2] + (c1[2] - c0[2]) * frac;
+    data[4 * i + 3] = Math.min(140, n * 220);
+  }
   context.putImageData(image, 0, 0);
 }

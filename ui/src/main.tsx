@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { createRoot } from 'react-dom/client';
 
-import { ArrowDownUp, Bookmark, BookmarkCheck, CalendarDays, ChevronDown, ChevronRight, CircleHelp, MapPin, Route as RouteIcon, CircleCheck, Trash2, Truck, Weight, X } from 'lucide-react';
+import { ArrowDownUp, Bookmark, BookmarkCheck, CalendarDays, ChevronDown, ChevronRight, CircleHelp, Loader2, MapPin, Route as RouteIcon, CircleCheck, Trash2, Truck, Weight, X } from 'lucide-react';
 
 import { chicago, detroit, demoRoads } from './demo.ts';
 
@@ -153,6 +153,9 @@ export function App() {
   const [saved, update] = useState<Trip[]>(readSaved),
     ctrl = useRef<AbortController | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const rail = useRef<HTMLElement>(null);
+  const [scrolled, setScrolled] = useState(false);
+  const [swapSpin, setSwapSpin] = useState(0);
   const [revision, bump] = useState(0);
   useEffect(() => {
     if (modal) dialog.current?.showModal();else dialog.current?.close();
@@ -233,8 +236,8 @@ export function App() {
   const why = !runner ? 'Only available route.' : runner.blocked ? 'Avoids a No Travel checkpoint.' : winner.miles[3] < runner.miles[3] ? 'Fewer severe miles than the next option.' : winner.miles[2] < runner.miles[2] ? 'Fewer high-risk miles than the next option.' : winner.average < runner.average ? 'Lower average risk than the next option.' : winner.seconds < runner.seconds ? 'Fastest among equally rated routes.' : 'Tied on exposure and travel time.';
   const dirty = JSON.stringify(form) !== JSON.stringify(trip);
   return <>
-    <main><aside aria-label="Route planner">
-    <header>
+    <main><aside ref={rail} aria-label="Route planner" onScroll={e => setScrolled(e.currentTarget.scrollTop > 4)}>
+    <header className={scrolled ? 'scrolled' : ''}>
       <div className="logo">
         <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true">
           <defs><linearGradient id="sky" x1="0" y1="0" x2=".35" y2="1">
@@ -276,10 +279,15 @@ export function App() {
                   destination
                 })} />
             </div>
-            <button type="button" className="swap" aria-label="Swap cities" onClick={() => change({
-                origin: form.destination,
-                destination: form.origin
-              })}><ArrowDownUp size={17} /></button>
+            <button type="button" className="swap" aria-label="Swap cities" onClick={() => {
+                setSwapSpin(s => s + 1);
+                change({
+                  origin: form.destination,
+                  destination: form.origin
+                });
+              }}><ArrowDownUp size={17} style={{
+                transform: `rotate(${swapSpin * 180}deg)`
+              }} /></button>
           </div>
           <div className="inputs">
             <label className="date"><span><CalendarDays size={14} /> Departure</span>
@@ -295,10 +303,12 @@ export function App() {
                     load: e.target.valueAsNumber
                   })} /> lb</div></label>
           </div>
-          <div className="spacing"><span>Checkpoint interval</span><div>{[10, 25, 50].map(n => <button type="button" key={n} aria-pressed={form.spacing === n} onClick={() => change({
+          <div className="spacing"><span>Checkpoint interval</span><div className="seg" style={{
+              '--seg-idx': [10, 25, 50].indexOf(form.spacing)
+            } as React.CSSProperties}><span className="seg-thumb" aria-hidden="true" />{[10, 25, 50].map(n => <button type="button" key={n} aria-pressed={form.spacing === n} onClick={() => change({
                   spacing: n
                 })}>{n} mi</button>)}</div></div>
-          <button className="submit" disabled={busy}><RouteIcon size={18} />{busy ? 'Checking routes…' : form.demo ? 'Compare routes' : 'Find live routes'}</button>
+          <button className="submit" disabled={busy}>{busy ? <Loader2 size={18} className="spin" /> : <RouteIcon size={18} />}{busy ? 'Checking routes…' : form.demo ? 'Compare routes' : 'Find live routes'}</button>
         </fieldset>
         {busy && <button className="cancel" type="button" onClick={() => {
             ctrl.current?.abort();
@@ -312,8 +322,9 @@ export function App() {
         {dirty && <p className="notice">Showing {trip.demo ? 'sample' : 'previous'} results until you update the routes.</p>}
         {roads.length < 3 && <p className="notice">Only {roads.length} distinct road route(s) available.</p>}
         {roads[0].blocked && <p role="alert" className="warning">No Travel on every route. Try a later departure.</p>}
-        {roads.map((r, i) => <article key={i} className={selected === i ? 'selected' : ''} style={{
-            '--route': routes[i]
+        {roads.map((r, i) => <article key={revision + '-' + i} className={selected === i ? 'selected' : ''} style={{
+            '--route': routes[i],
+            '--i': i
           } as React.CSSProperties}>
           <button className="card" aria-pressed={selected === i} onClick={() => {
               choose(i);
@@ -335,18 +346,24 @@ export function App() {
             </span>
             <ChevronRight className={expanded === i ? 'rotate' : ''} size={15}/>
           </button>
-          {expanded === i && i === 0 && !r.blocked && <p className="why">{why}</p>}
-          {expanded === i && <Breakdown r={r} t={trip} see={n => {
-              inspect(n);
-              if (innerWidth < 760) document.querySelector('.map')?.scrollIntoView();
-            }} />}
+          <div className={'collapse' + (expanded === i ? ' open' : '')} aria-hidden={expanded !== i}>
+            <div>
+              {i === 0 && !r.blocked && <p className="why">{why}</p>}
+              <Breakdown r={r} t={trip} see={n => {
+                  inspect(n);
+                  if (innerWidth < 760) document.querySelector('.map')?.scrollIntoView({ behavior: 'smooth' });
+                }} />
+            </div>
+          </div>
         </article>)}
         <div className="foot"><Truck size={16} /><span>{trip.demo ? 'Simulated trip for demonstration.' : 'Road routes exclude truck-specific restrictions.'} Times in {timezone.replaceAll('_', ' ')}. Planning only.</span></div>
       </div>
     </aside>
     <MapView key={revision} roads={roads} selected={selected} choose={choose} trip={trip} detail={detail} inspect={inspect} />
     </main>
-    <dialog ref={dialog} onCancel={() => open('')}><div className="row"><h2>{modal === 'saved' ? 'Saved trips' : modal === 'live' ? 'Live planning' : 'How it works'}</h2><button aria-label="Close" onClick={() => open('')}><X size={20} /></button></div>
+    <dialog ref={dialog} onCancel={() => open('')} onClick={e => {
+        if (e.target === dialog.current) open('');
+      }}><div className="row"><h2>{modal === 'saved' ? 'Saved trips' : modal === 'live' ? 'Live planning' : 'How it works'}</h2><button aria-label="Close" onClick={() => open('')}><X size={20} /></button></div>
       {modal === 'saved' ? <>
         {!saved.length && <p>Save a trip from Route options to reuse its cities, time, load and interval on this device.</p>}
         {saved.map((s, i) => <div className="saved" key={i}><button disabled={busy} onClick={() => {
